@@ -1,0 +1,38 @@
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - run: pip install -r requirements.txt pyinstaller
+
+      - run: pyinstaller --noconfirm --windowed --name AntVentureSims AntVenture-Py6.py
+
+      - name: Zip (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/AntVentureSims.app AntVentureSims-macOS.zip
+
+      - name: Zip (Windows)
+        if: runner.os == 'Windows'
+        run: Compress-Archive -Path dist/AntVentureSims -DestinationPath AntVentureSims-Windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AntVentureSims-${{ runner.os }}
+          path: AntVentureSims-*.zip
