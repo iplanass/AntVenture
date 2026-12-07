@@ -10,7 +10,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        include:
+          - os: windows-latest
+            label: Windows
+          - os: macos-latest
+            label: macOS-AppleSilicon
+          - os: macos-15-intel
+            label: macOS-Intel
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -22,17 +28,34 @@ jobs:
 
       - run: pip install -r requirements.txt pyinstaller
 
-      - run: pyinstaller --noconfirm --windowed --name AntVentureSims AntVenture-Py6.py
+      - run: pyinstaller --noconfirm --windowed --name AntVentureSims --hidden-import scipy._cyutility AntVenture-Py6.py
+
+      - name: Smoke test (macOS)
+        if: runner.os == 'macOS'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          dist/AntVentureSims.app/Contents/MacOS/AntVentureSims > smoke.log 2>&1 &
+          PID=$!
+          sleep 15
+          if kill -0 $PID 2>/dev/null; then
+            echo "App still running after 15 s: OK"
+            kill $PID
+          else
+            echo "App exited early:"
+            cat smoke.log
+            exit 1
+          fi
 
       - name: Zip (macOS)
         if: runner.os == 'macOS'
-        run: ditto -c -k --keepParent dist/AntVentureSims.app AntVentureSims-macOS.zip
+        run: ditto -c -k --keepParent dist/AntVentureSims.app AntVentureSims-${{ matrix.label }}.zip
 
       - name: Zip (Windows)
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path dist/AntVentureSims -DestinationPath AntVentureSims-Windows.zip
+        run: Compress-Archive -Path dist/AntVentureSims -DestinationPath AntVentureSims-${{ matrix.label }}.zip
 
       - uses: actions/upload-artifact@v4
         with:
-          name: AntVentureSims-${{ runner.os }}
+          name: AntVentureSims-${{ matrix.label }}
           path: AntVentureSims-*.zip
