@@ -1,30 +1,33 @@
-# Tested on python3.11-3.13
-# Investigate distribution of food & foraging dynamics depending on foraging method (T vs SB vs both), distance bw nest, terrain, food source (viscosity) & colony size (or prop of foragers)
-# Author: Isaac Planas-Sitja
-# Last modification: 2024/03/07
-# Name:AntVenture: Sims
-
-# All parameters have been estimated using real data from Fujioka H, Marchand M, and LeBoeuf AC. "Diacamma ants adjust liquid foraging strategies in response to biophysical constraints." Proceedings of the Royal Society B 290.2000 (2023): 20230549.
-
+import sys
 import numpy as np
 import random
 import pandas as pd
 import time
 import warnings
-import matplotlib.pyplot as plt
-# ~ import PySimpleGUI as sg
 import os
 from datetime import datetime
 from scipy import stats
-# ~ import _tkinter
-# ~ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+import matplotlib
+matplotlib.use('QtAgg')  # Use QtAgg for PySide6
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg as FigureCanvas
+from matplotlib.figure import Figure
+
+from PySide6.QtWidgets import *
+from PySide6.QtCore import *
+from PySide6.QtGui import *
+
 
 warnings.filterwarnings('ignore')
 
+##############
+# model
+##############
+
 #Define model
-def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terrain=0, method_sb="simple", n_sims=1):
+def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terrain=0, method_sb="simple", n_sims=1, progress_callback=None):
     # TIME AND VOLUME
-    t_sb = 10  # time to grab social bucket 
+    t_sb = 10  # time to grab social bucket
     tt_t = 75  # time to grab trophallaxis
     v_sb = 10  # volume for social bucket ; v_t depends on tt_t and viscosity
     fed_vol = 10  # quantity to transfer in order to feed 1 ant
@@ -36,7 +39,7 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
     p_feed_t = 0.1  # p_feed_sb not used, as it is directly computed in the model
     warning_message = "No errors found"
     if behavior not in range(0, 3):
-        warning_message = "Behaviour is not defined."  # -- add n 2 = first tropha, and then grab, both beh at same time
+        warning_message = "Behaviour is not defined."
         return None, warning_message
     Nn = N - Nf  # Number of nurses
     foragers = np.arange(0, Nf)
@@ -47,11 +50,15 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
     speed_sb = 1 / (1 + terrain)
     dist_t = int(D)  # time needed to travel bw nest - source = distance/speed -- no need, speed_t = 1
     dist_sb = int(D / speed_sb)  # time needed to travel bw nest - source = distance/speed
-    dist_both = int(D / speed_sb)  # use same speed as trophallaxis or SB, we can choose
+    dist_both = int(D / speed_sb)  # use same speed as SB
     # -------------------------------#
     #	Volume & time modification	#
     # -------------------------------#
     if visco != 'NA':
+        # ~ #amount liquid decrease with viscosity in tropha, not in SB
+        # ~ v_t=round((vv_t-260*visco),1) # adapted from Fujioka etal 2023, -0.026 (for mL ~1-2mcL or Pa visco, for scale of ~10-20mcL or mPa use -260) adapted to viscosity instead of sugar = 22
+        # ~ #drinking time decrease with increasing visco in tropha, not in SB
+        # ~ t_t = int(tt_t-1.3259*visco*1000) #taking values from table 2 in F etal 2023, 1.3259 is for mPA, so we multiply PA*1000 ; can use [0.02411*np.exp(0.12629*60)]*1000 where x is sugar conc as proxy
         t_t = int(tt_t - 1.4 * visco * 1000)
         v_t = round((1 / (31.377 + 7043.306 * visco)) * t_t * 10, 1)  # multiply by 10 because the model works in 10muL
         #
@@ -106,6 +113,7 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
             Nf_trsb = np.where(
                 (dat.loc[foragers, "where"] == 0) & (dat.loc[foragers, "naif"] == 1) & (dat.loc[foragers, "behav"] == 2) & (
                         dat.loc[foragers, "qliquid"] > 0))[0]  # find foragers with liquid to share tropha + SB
+            #
             # -------------------------#
             # 1- ANTS INSIDE NEST phase#
             # -------------------------#
@@ -126,7 +134,7 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
                     dat.loc[i, ["where", "timing"]] = [1, -1]  # max time already in dist_sb/t mode
                 else:  # both
                     dat.loc[i, ["where", "timing"]] = [1, -1]  # max time already in dist_sb/t mode]
-            dat.loc[:, "p_temp"] = 0  # reboot proba to 0
+            dat.loc[:, "p_temp"] = 0  # reboot proba to 0?
             # -------------------------------------------#
             # 2- TROPHALLAXIS & SOCIAL BUCKET INSIDE NEST#
             # -------------------------------------------#
@@ -136,17 +144,18 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
             if len(Nf_tropha) > 0:
                 Nempty = np.where((dat.loc[:, "fed"] < 1) & (dat.loc[:, "where"] == 0))[0]
                 if len(Nempty) > 0:  # if empty ants in nest
-                    dat.loc[Nf_tropha, "p_temp"] = np.random.random(len(Nf_tropha)) - p_feed_t * len(
-                        Nempty) / N  # 1/feeding_time * probability to find empty ant; could be N/(area*something else). Makes up for time passing food --------------- check max_capacity
-                    if len(np.where((dat.loc[Nf_tropha, "p_temp"] < 0) & (dat.loc[Nf_tropha, "qliquid"] >= fed_vol))[
-                               0]) > 0:
-                        temp = random.sample(sorted(Nempty), len(
-                            (np.where((dat.loc[Nf_tropha, "p_temp"] < 0) & (dat.loc[Nf_tropha, "qliquid"] >= fed_vol)))[
-                                0]))  # we choose randomly which individual is fed with fed_vol
-                        dat.loc[temp, "fed"] = 1  # those are fed
-                        temp = np.where((dat.loc[Nf_tropha, "p_temp"] < 0) & (dat.loc[Nf_tropha, "qliquid"] >= fed_vol))
-                        dat.loc[Nf_tropha[temp], "p_temp"] = 0
-                        dat.loc[Nf_tropha[temp], "qliquid"] = dat.loc[Nf_tropha[temp], "qliquid"] - fed_vol
+                    dat.loc[Nf_tropha, "p_temp"] = np.random.random(len(Nf_tropha)) - p_feed_t * len(Nempty) / N  # 1/feeding_time * probability to find empty ant; could be N/(area*something else). Makes up for time passing food & check max capacity
+                    if len(np.where((dat.loc[Nf_tropha, "p_temp"] < 0) & (dat.loc[Nf_tropha, "qliquid"] >= fed_vol))[0]) > 0:
+                        if len((np.where((dat.loc[Nf_tropha, "p_temp"] < 0) & (dat.loc[Nf_tropha, "qliquid"] >= fed_vol)))[0]) < len(Nempty):
+                            temp = random.sample(sorted(Nempty), len((np.where((dat.loc[Nf_tropha, "p_temp"] < 0) & (dat.loc[Nf_tropha, "qliquid"] >= fed_vol)))[0]))  # we choose randomly which individual is fed with fed_vol
+                            dat.loc[temp, "fed"] = 1  # those are fed
+                            temp = np.where((dat.loc[Nf_tropha, "p_temp"] < 0) & (dat.loc[Nf_tropha, "qliquid"] >= fed_vol))
+                            dat.loc[Nf_tropha[temp], "p_temp"] = 0
+                            dat.loc[Nf_tropha[temp], "qliquid"] = dat.loc[Nf_tropha[temp], "qliquid"] - fed_vol
+                        else:
+                            dat.loc[Nempty, "fed"] = 1
+                            dat.loc[Nf_tropha, "p_temp"] = 0
+                            dat.loc[Nf_tropha, "qliquid"] = dat.loc[Nf_tropha, "qliquid"] - fed_vol
                     elif len(np.where((dat.loc[Nf_tropha, "p_temp"] < 0) & (dat.loc[Nf_tropha, "qliquid"] < fed_vol))[
                                  0]) > 0:  # if they have less qliquid than fed volume
                         temp = np.unique(np.random.choice(sorted(Nempty), len(
@@ -297,7 +306,7 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
                         else:
                             warning_message = "please choose a method_sb: 'complex' or 'simple', default option is 'simple'"
                             return None, warning_message
-                        dat.loc[:, "p_temp"] = 0  # reboot proba to 0
+                        dat.loc[:, "p_temp"] = 0  # reboot proba to 0?
                         temp = 0
                         antsb = 0
                     Nempty = np.where((dat.loc[:, "fed"] < 1) & (dat.loc[:, "where"] == 0))[0]
@@ -305,19 +314,19 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
                     Nempty = np.where((dat.loc[:, "fed"] < 1) & (dat.loc[:, "where"] == 0))[0]
                     if len(Nempty) > 0:  # if empty ants in nest
                         dat.loc[Nf_trsb[antt], "p_temp"] = np.random.random(len(Nf_trsb[antt])) - p_feed_t * len(
-                            Nempty) / N  # 1/feeding_time * probability to find empty ant; could be N/(area*something else). Makes up for time passing food --------------- check max_capacity
-                        if len(np.where(
-                                (dat.loc[Nf_trsb[antt], "p_temp"] < 0) & (dat.loc[Nf_trsb[antt], "qliquid"] >= fed_vol))[
-                                   0]) > 0:  # if they have qliquid higher than fed volume
-                            temp = random.sample(sorted(Nempty), len((np.where(
-                                (dat.loc[Nf_trsb[antt], "p_temp"] < 0) & (dat.loc[Nf_trsb[antt], "qliquid"] >= fed_vol)))[
-                                                                         0]))  # we choose randomly which individual is fed with fed_vol
-                            dat.loc[temp, "fed"] = 1  # those are fed
-                            temp = np.where(
-                                (dat.loc[Nf_trsb[antt], "p_temp"] < 0) & (dat.loc[Nf_trsb[antt], "qliquid"] >= fed_vol))
-                            dat.loc[Nf_trsb[antt][temp], "p_temp"] = 0
-                            dat.loc[Nf_trsb[antt][temp], "qliquid"] = dat.loc[Nf_trsb[antt][temp], "qliquid"] - fed_vol
-                            Nempty = np.where((dat.loc[:, "fed"] < 1) & (dat.loc[:, "where"] == 0))[0]
+                            Nempty) / N  # 1/feeding_time * probability to find empty ant; could be N/(area*something else). Makes up for time passing food & check max_capacity
+                        if len(np.where((dat.loc[Nf_trsb[antt], "p_temp"] < 0) & (dat.loc[Nf_trsb[antt], "qliquid"] >= fed_vol))[0]) > 0:  # if they have qliquid higher than fed volume
+                            if len((np.where((dat.loc[Nf_trsb[antt], "p_temp"] < 0) & (dat.loc[Nf_trsb[antt], "qliquid"] >= fed_vol)))[0]) < len(Nempty):
+                                temp = random.sample(sorted(Nempty), len((np.where((dat.loc[Nf_trsb[antt], "p_temp"] < 0) & (dat.loc[Nf_trsb[antt], "qliquid"] >= fed_vol)))[0]))  # we choose randomly which individual is fed with fed_vol
+                                dat.loc[temp, "fed"] = 1  # those are fed
+                                temp = np.where((dat.loc[Nf_trsb[antt], "p_temp"] < 0) & (dat.loc[Nf_trsb[antt], "qliquid"] >= fed_vol))
+                                dat.loc[Nf_trsb[antt][temp], "p_temp"] = 0
+                                dat.loc[Nf_trsb[antt][temp], "qliquid"] = dat.loc[Nf_trsb[antt][temp], "qliquid"] - fed_vol
+                                Nempty = np.where((dat.loc[:, "fed"] < 1) & (dat.loc[:, "where"] == 0))[0]
+                            else:
+                                dat.loc[Nempty, "fed"] = 1
+                                dat.loc[Nf_trsb[antt], "p_temp"] = 0
+                                dat.loc[Nf_trsb[antt], "qliquid"] = dat.loc[Nf_trsb[antt], "qliquid"] - fed_vol
                         elif len(np.where(
                                 (dat.loc[Nf_trsb[antt], "p_temp"] < 0) & (dat.loc[Nf_trsb[antt], "qliquid"] < fed_vol))[
                                      0]) > 0:  # if they have less qliquid than fed volume
@@ -333,7 +342,7 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
                             dat.loc[Nf_trsb[antt], "qliquid"] = np.where(
                                 (dat.loc[Nf_trsb[antt], "p_temp"] < 0) & (dat.loc[Nf_trsb[antt], "qliquid"] < fed_vol), 0,
                                 dat.loc[Nf_trsb[antt], "qliquid"])  # individuals that passed liquid get to zero
-                        dat.loc[:, "p_temp"] = 0  # reboot proba to 0
+                        dat.loc[:, "p_temp"] = 0  # reboot proba to 0?
                         temp = 0
                         antt = 0
                 dat.loc[Nf_trsb, "qliquid"] = np.where((dat.loc[Nf_trsb, "qliquid"] < 0.1), 0, dat.loc[
@@ -361,9 +370,6 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
                 dat.loc[:, "p_temp"] = 0
                 temp = 0
             # 3.2- for informed
-            # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~#
-            # ------- COMMENT: this can be simplified into probability by nº of informed ants foraging, or 1/temps_to_grab or 1/temps distance ----- make another version of the model with proba an compare
-            # ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~#
             temp = np.where(
                 (dat.loc[foragers, "timing"] == dat.loc[foragers, "max_time"]) & (dat.loc[foragers, "where"] == 1) & (
                         dat.loc[foragers, "naif"] == 1))[0]  # select those that ARRIVE to source
@@ -378,7 +384,7 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
             dat.loc[foragers, "timing"] = np.where((dat.loc[foragers, "where"] == 1) & (dat.loc[foragers, "naif"] == 1),
                                                    dat.loc[foragers, "timing"] + 1, dat.loc[
                                                        foragers, "timing"])  # who is outside and Informed, increase timing by 1
-            dat.loc[:, "p_temp"] = 0  # reboot proba to 0
+            dat.loc[:, "p_temp"] = 0  # reboot proba to 0?
             temp = 0
             # ---------------------------#
             # 4- ANTS AT THE SOURCE phase#
@@ -432,49 +438,409 @@ def diacamma_model(N, Nf, D, time_sim, visco='NA', sugar='NA', behavior=1, terra
                 results[k, 5] = t  # timestep
         res = pd.DataFrame(results, columns=["fed", "inside", "outside", "source", "informed", "time", "colony"])
         fin_res.append(res.copy())
+        
+        if progress_callback:
+            progress = int((l + 1) / n_sims * 100)
+            progress_callback(progress)  # ← CALL THE CALLBACK
+            
     fin_res = pd.concat(fin_res)
     print(time.time() - t0)
     return fin_res, warning_message
 
+#################
+# application
+#################
 
-''' 
-#uncomment this section to run several conditions in a loop
+class MatplotlibCanvas(FigureCanvas):
+    """Matplotlib canvas widget for embedding plots in Qt"""
+    def __init__(self, parent=None, width=5, height=4, dpi=100):
+        self.fig = Figure(figsize=(width, height), dpi=dpi)
+        self.axes = self.fig.add_subplot(111)
+        super(MatplotlibCanvas, self).__init__(self.fig)
+        self.setParent(parent)
+        self.setMinimumSize(400, 400)
 
-#Choose parameters to test
-colonysize=[20, 40, 80, 160]
-propforagers=[5, 40]
-distancesource=[20, 100]
-terraindiff=[0, 1]
-sugarcon=[0.1, 0.3, 0.5]
-behaviortsb=[0, 1, 2]
+class SimulationThread(QThread):
+    """Worker thread for running simulations without freezing the GUI"""
+    finished = Signal(object, str)
+    progress = Signal(int)  # ← DEFINE THE SIGNAL
+    
+    def __init__(self, params):
+        super().__init__()
+        self.params = params
+        
+    def run(self):
+        try:
+            # Create a progress callback function that emits the signal
+            def progress_callback(percent):
+                self.progress.emit(percent)  # ← EMIT THE SIGNAL
+        
+            if self.params['use_sugar']:
+                results, warning = diacamma_model(
+                    N=self.params['N'],
+                    Nf=self.params['Nf'],
+                    D=self.params['D'],
+                    time_sim=self.params['time_sim'],
+                    sugar=self.params['value'],
+                    terrain=self.params['terrain'],
+                    behavior=self.params['behavior'],
+                    method_sb=self.params['method_sb'],
+                    n_sims=self.params['n_sims'],
+                    progress_callback=progress_callback  # ← PASS THE CALLBACK
+                )
+            else:
+                results, warning = diacamma_model(
+                    N=self.params['N'],
+                    Nf=self.params['Nf'],
+                    D=self.params['D'],
+                    time_sim=self.params['time_sim'],
+                    visco=self.params['value'],
+                    terrain=self.params['terrain'],
+                    behavior=self.params['behavior'],
+                    method_sb=self.params['method_sb'],
+                    n_sims=self.params['n_sims']
+                )
+            self.finished.emit(results, warning)
+        except Exception as e:
+            self.finished.emit(None, str(e))
 
-import itertools
-# Generate all combinations
-combi = list(itertools.product(colonysize, propforagers, distancesource, terraindiff, sugarcon, behaviortsb))
-
-columns=['colonysize', 'propforagers', 'distancesource', 'terraindiff', 'sugarcon', 'behaviortsb']
-# Create a DataFrame to store the combinations
-combi = pd.DataFrame(combi, columns=columns)
-
-# Create empty results DataFrame
-columns=['colonysize', 'propforagers', 'distancesource', 'terraindiff', 'sugarcon', 'behaviortsb']
-columns += ['fed', 'time', 'colony']
-results=pd.DataFrame(columns=columns)
-
-#start iterating
-for i in combi.itertuples(index=False):
-    res, warn =diacamma_model(N = i.colonysize, Nf = i.propforagers, D= i.distancesource, time_sim = 30, sugar = i.sugarcon, behavior = i.behaviortsb, terrain= i.terraindiff, n_sims = 10)
-    #get row with %50 colony fed, or the closest value
-    for c in res['colony'].unique():
-        temp_res=res.loc[res['colony']==c]
-        indt=temp_res.loc[temp_res['fed']<int(i.colonysize/2)].index[-1]
-        #if simulation didn't arrive to %50 value we take highest value, to estimate needed time
-        if indt == len(temp_res)-1:
-            temp=list(temp_res.loc[indt, ['fed', 'time', 'colony']])
-        #we take %50 value
+class AntVentureGUI(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = QSettings("AntVenture", "Simulation")
+        self.figure_canvas = None
+        self.simulation_thread = None
+        self.init_ui()
+        self.load_settings()
+        
+    def init_ui(self):
+        """Initialize the user interface"""
+        self.setWindowTitle("AntVenture")
+        self.setGeometry(241, 274, 900, 600)
+        
+        # Create central widget and main layout
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        main_layout = QHBoxLayout(central_widget)
+        
+        # Left panel - Parameters
+        left_panel = QWidget()
+        left_layout = QVBoxLayout(left_panel)
+        left_panel.setMaximumWidth(400)
+        
+        # Working directory
+        left_layout.addWidget(QLabel("Select Working Directory:"))
+        dir_layout = QHBoxLayout()
+        self.dir_edit = QLineEdit()
+        self.dir_button = QPushButton("Browse")
+        self.dir_button.clicked.connect(self.browse_folder)
+        dir_layout.addWidget(self.dir_edit)
+        dir_layout.addWidget(self.dir_button)
+        left_layout.addLayout(dir_layout)
+        
+        # Parameters group
+        params_group = QGroupBox("Parameters")
+        params_layout = QGridLayout()
+        
+        params_layout.addWidget(QLabel("Number of simulations:"), 0, 0)
+        self.sims_edit = QLineEdit("1")
+        params_layout.addWidget(self.sims_edit, 0, 1)
+        
+        params_layout.addWidget(QLabel("Number of ants:"), 1, 0)
+        self.ants_edit = QLineEdit()
+        params_layout.addWidget(self.ants_edit, 1, 1)
+        
+        params_layout.addWidget(QLabel("Number of foragers:"), 2, 0)
+        self.foragers_edit = QLineEdit()
+        params_layout.addWidget(self.foragers_edit, 2, 1)
+        
+        params_layout.addWidget(QLabel("Distance (food source):"), 3, 0)
+        self.distance_edit = QLineEdit()
+        params_layout.addWidget(self.distance_edit, 3, 1)
+        
+        params_layout.addWidget(QLabel("Simulation time (s):"), 4, 0)
+        self.time_edit = QLineEdit()
+        params_layout.addWidget(self.time_edit, 4, 1)
+        
+        params_group.setLayout(params_layout)
+        left_layout.addWidget(params_group)
+        
+        # Sugar/Viscosity group
+        sv_group = QGroupBox("Sugar (0-1) or Viscosity in mPa (0-0.054)")
+        sv_layout = QVBoxLayout()
+        
+        sv_layout.addWidget(QLabel("Be aware that results may differ when using sugar or viscosity"))
+        
+        self.sugar_radio = QRadioButton("Sugar")
+        self.viscosity_radio = QRadioButton("Viscosity")
+        self.sugar_radio.setChecked(True)
+        
+        radio_layout = QHBoxLayout()
+        radio_layout.addWidget(self.sugar_radio)
+        radio_layout.addWidget(self.viscosity_radio)
+        sv_layout.addLayout(radio_layout)
+        
+        value_layout = QHBoxLayout()
+        value_layout.addWidget(QLabel("Value:"))
+        self.value_edit = QLineEdit()
+        value_layout.addWidget(self.value_edit)
+        sv_layout.addLayout(value_layout)
+        
+        sv_group.setLayout(sv_layout)
+        left_layout.addWidget(sv_group)
+        
+        # Terrain
+        terrain_layout = QHBoxLayout()
+        terrain_layout.addWidget(QLabel("Terrain difficulty (0-1):"))
+        self.terrain_edit = QLineEdit()
+        terrain_layout.addWidget(self.terrain_edit)
+        left_layout.addLayout(terrain_layout)
+        
+        # Behavior dropdown
+        behav_layout = QHBoxLayout()
+        behav_layout.addWidget(QLabel("Select an option:"))
+        self.behav_combo = QComboBox()
+        self.behav_combo.addItems(['Trophallaxis', 'Social Bucket', 'Both'])
+        behav_layout.addWidget(self.behav_combo)
+        left_layout.addLayout(behav_layout)
+        
+        # Method dropdown
+        method_layout = QHBoxLayout()
+        method_layout.addWidget(QLabel("Select a method:"))
+        self.method_combo = QComboBox()
+        self.method_combo.addItems(['simple', 'complex'])
+        method_layout.addWidget(self.method_combo)
+        left_layout.addLayout(method_layout)
+        
+        # Buttons
+        button_layout = QHBoxLayout()
+        self.save_button = QPushButton("SAVE")
+        self.save_button.clicked.connect(self.save_settings)
+        self.run_button = QPushButton("RUN")
+        self.run_button.clicked.connect(self.run_simulation)
+        button_layout.addWidget(self.save_button)
+        button_layout.addWidget(self.run_button)
+        left_layout.addLayout(button_layout)
+        
+        # Progress bar
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        left_layout.addWidget(self.progress_bar)
+        
+        # Add stretch to push everything up
+        left_layout.addStretch()
+        
+        # Right panel - Plot and warnings
+        right_panel = QWidget()
+        right_layout = QVBoxLayout(right_panel)
+        
+        # Warning label
+        self.warning_label = QLabel("")
+        self.warning_label.setWordWrap(True)
+        self.warning_label.setMinimumHeight(50)
+        right_layout.addWidget(self.warning_label)
+        
+        # Plot canvas
+        self.plot_widget = QWidget()
+        self.plot_layout = QVBoxLayout(self.plot_widget)
+        right_layout.addWidget(self.plot_widget)
+        
+        # Add panels to main layout
+        main_layout.addWidget(left_panel)
+        main_layout.addWidget(right_panel, 1)  # 1 = stretch factor
+    
+    def browse_folder(self):
+        """Open directory browser dialog"""
+        folder = QFileDialog.getExistingDirectory(self, "Select Working Directory")
+        if folder:
+            self.dir_edit.setText(folder)
+    
+    def load_settings(self):
+        """Load saved settings"""
+        self.dir_edit.setText(self.settings.value("folder", ""))
+        self.sims_edit.setText(self.settings.value("sims", "1"))
+        self.ants_edit.setText(self.settings.value("ants", ""))
+        self.foragers_edit.setText(self.settings.value("foragers", ""))
+        self.distance_edit.setText(self.settings.value("distance", ""))
+        self.time_edit.setText(self.settings.value("time", ""))
+        self.value_edit.setText(self.settings.value("value", ""))
+        self.terrain_edit.setText(self.settings.value("terrain", ""))
+        
+        use_sugar = self.settings.value("use_sugar", "true")
+        if use_sugar == "true":
+            self.sugar_radio.setChecked(True)
         else:
-            temp=list(temp_res.loc[indt+1, ['fed', 'time', 'colony']])
-        results.loc[len(results)]=[*list(i),*temp] # use * to unpack lists, double [[]] to concat in a single row
+            self.viscosity_radio.setChecked(True)
+        
+        behav_index = int(self.settings.value("behavior", "0"))
+        self.behav_combo.setCurrentIndex(behav_index)
+        
+        method_index = int(self.settings.value("method", "0"))
+        self.method_combo.setCurrentIndex(method_index)
+    
+    def save_settings(self):
+        """Save current settings"""
+        self.settings.setValue("folder", self.dir_edit.text())
+        self.settings.setValue("sims", self.sims_edit.text())
+        self.settings.setValue("ants", self.ants_edit.text())
+        self.settings.setValue("foragers", self.foragers_edit.text())
+        self.settings.setValue("distance", self.distance_edit.text())
+        self.settings.setValue("time", self.time_edit.text())
+        self.settings.setValue("value", self.value_edit.text())
+        self.settings.setValue("terrain", self.terrain_edit.text())
+        self.settings.setValue("use_sugar", "true" if self.sugar_radio.isChecked() else "false")
+        self.settings.setValue("behavior", str(self.behav_combo.currentIndex()))
+        self.settings.setValue("method", str(self.method_combo.currentIndex()))
+        
+        self.progress_bar.setValue(0)
+        self.warning_label.setText("Parameters saved!")
+    
+    def validate_inputs(self):
+        """Validate all input fields"""
+        fields = [
+            self.sims_edit.text(),
+            self.ants_edit.text(),
+            self.foragers_edit.text(),
+            self.distance_edit.text(),
+            self.time_edit.text(),
+            self.value_edit.text(),
+            self.terrain_edit.text()
+        ]
+        
+        if "" in fields:
+            self.warning_label.setText("Please fill in all parameters")
+            return False
+        
+        try:
+            int(self.sims_edit.text())
+            int(self.ants_edit.text())
+            int(self.foragers_edit.text())
+            int(self.distance_edit.text())
+            int(self.time_edit.text())
+            float(self.value_edit.text())
+            float(self.terrain_edit.text())
+        except ValueError:
+            self.warning_label.setText("Invalid number format")
+            return False
+            
+        return True
+    
+    def run_simulation(self):
+        """Start the simulation in a separate thread"""
+        if not self.validate_inputs():
+            return
+        
+        self.warning_label.setText("Running...")
+        self.progress_bar.setRange(0, 100)  # ← CHANGE THIS FROM 0-2 TO 0-100
+        self.progress_bar.setValue(0)
+        self.run_button.setEnabled(False)
+        self.save_button.setEnabled(False)
+        
+        # Map behavior option to model values
+        behav_map = {
+            0: 1,  # Trophallaxis
+            1: 0,  # Social Bucket
+            2: 2   # Both
+        }
+        
+        # Prepare parameters
+        params = {
+            'N': int(self.ants_edit.text()),
+            'Nf': int(self.foragers_edit.text()),
+            'D': int(self.distance_edit.text()),
+            'time_sim': int(self.time_edit.text()),
+            'value': float(self.value_edit.text()),
+            'terrain': float(self.terrain_edit.text()),
+            'behavior': behav_map[self.behav_combo.currentIndex()],
+            'method_sb': self.method_combo.currentText(),
+            'n_sims': int(self.sims_edit.text()),
+            'use_sugar': self.sugar_radio.isChecked()
+        }
+        
+        # Create and start simulation thread
+        self.simulation_thread = SimulationThread(params)
+        self.simulation_thread.finished.connect(self.on_simulation_finished)
+        self.simulation_thread.progress.connect(self.update_progress)  # ← CONNECT THE SIGNAL
+        self.simulation_thread.start()
+    
+    def update_progress(self, value):
+        """Update the progress bar - this gets called when signal is emitted"""
+        self.progress_bar.setValue(value)
+    
+    def on_simulation_finished(self, results, warning_message):
+        """Handle simulation completion"""
+        self.progress_bar.setValue(100)
+        self.run_button.setEnabled(True)
+        self.save_button.setEnabled(True)
+        
+        if results is None:
+            self.warning_label.setText(warning_message)
+            self.progress_bar.setValue(0)
+            return
+        
+        self.warning_label.setText(f"{warning_message}\nSimulation finished!")
+        
+        # Save results to CSV
+        folder = self.dir_edit.text()
+        if folder:
+            current_datetime = datetime.now()
+            datetime_string = current_datetime.strftime("%Y%m%d_%H-%M-%S")
+            results.to_csv(f'{folder}/{datetime_string}.csv')
+        
+        # Process results for plotting
+        param1 = int(self.ants_edit.text())
+        param5 = float(self.value_edit.text())
+        
+        results.fed = results.fed / param1
+        grouped = results.groupby('time').mean().reset_index()
+        
+        # Calculate confidence interval
+        ci = 1.96 * np.std(grouped.fed) / np.sqrt(len(grouped))
+        
+        # Create plot
+        if self.sugar_radio.isChecked():
+            plottitle = f'Sugar concentration = {param5}%'
+        else:
+            plottitle = f'Viscosity = {param5} mPA'
+        
+        # Clear previous plot
+        self.clear_plot()
+        
+        # Create new canvas
+        canvas = MatplotlibCanvas(self, width=5, height=4, dpi=100)
+        canvas.axes.plot(grouped.time, grouped.fed, label="Fed Ants")
+        canvas.axes.fill_between(grouped.time, 
+                                 (grouped.fed - ci), 
+                                 (grouped.fed + ci), 
+                                 color='b', alpha=.1)
+        canvas.axes.set_title(plottitle)
+        canvas.axes.set_xlabel('Time')
+        canvas.axes.set_ylabel('Proportion of fed ants')
+        canvas.axes.set_ylim(0, None)
+        canvas.axes.legend()
+        canvas.draw()
+        
+        # Add to layout
+        self.plot_layout.addWidget(canvas)
+        self.figure_canvas = canvas
+    
+    def clear_plot(self):
+        """Remove the current plot if it exists"""
+        if self.figure_canvas is not None:
+            self.figure_canvas.deleteLater()
+            self.figure_canvas = None
 
-results.to_csv('example.csv', index=False)
-'''
+def main():
+    app = QApplication(sys.argv)
+    
+    # Set application information for settings
+    app.setOrganizationName("AntVenture")
+    app.setApplicationName("Simulation")
+    
+    window = AntVentureGUI()
+    window.show()
+    
+    sys.exit(app.exec())
+
+if __name__ == '__main__':
+    main()
