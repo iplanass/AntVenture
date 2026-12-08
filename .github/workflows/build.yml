@@ -13,10 +13,13 @@ jobs:
         include:
           - os: windows-latest
             label: Windows
+            icon: icon.ico
           - os: macos-latest
             label: macOS-AppleSilicon
+            icon: icon.icns
           - os: macos-15-intel
             label: macOS-Intel
+            icon: icon.icns
     runs-on: ${{ matrix.os }}
 
     steps:
@@ -28,7 +31,7 @@ jobs:
 
       - run: pip install -r requirements.txt pyinstaller
 
-      - run: pyinstaller --noconfirm --windowed --name AntVentureSims --hidden-import scipy._cyutility AntVenture-Py6.py
+      - run: pyinstaller --noconfirm --windowed --name AntVentureSims --icon ${{ matrix.icon }} --hidden-import scipy._cyutility AntVenture-Py6.py
 
       - name: Smoke test (macOS)
         if: runner.os == 'macOS'
