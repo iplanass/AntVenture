@@ -121,4 +121,4 @@ Simulations using social bucket:
 ![alt text](https://github.com/iplanass/AntVenture/blob/main/images/im7.png "example social bucket")
 
 ### Notes
-This software was tested on Windows 10, Linux (Manjaro Xfce 4.20 kernel version 7.1.9) and MacOS 15.3.1 (it may not run in older versions <13).
+This software was tested on Windows 11, Linux (Manjaro Xfce 4.20 kernel version 7.1.9) and MacOS 15.3.1 (this app requires OS 13 or higher).
